@@ -166,6 +166,7 @@ def init_db():
             kit_type TEXT,
             product TEXT,
             lot TEXT,
+            protocol TEXT,                  -- as printed on the kit label, e.g. TAK-360-2002
             expiry TEXT,
             quantity INTEGER NOT NULL DEFAULT 1,
             remaining_quantity INTEGER NOT NULL DEFAULT 1,
@@ -218,6 +219,9 @@ def init_db():
         create_study_tables(conn)
         if "study_id" not in columns:
             conn.execute("ALTER TABLE boxes ADD COLUMN study_id INTEGER REFERENCES studies(id)")
+    # The protocol printed on the label, kept for each kit (added after the first release).
+    if "protocol" not in {row[1] for row in conn.execute("PRAGMA table_info(boxes)")}:
+        conn.execute("ALTER TABLE boxes ADD COLUMN protocol TEXT")
     conn.execute("""CREATE TABLE IF NOT EXISTS participants (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         study_id INTEGER NOT NULL REFERENCES studies(id),
@@ -366,10 +370,10 @@ def export_csv():
     ).fetchall()
     buf = io.StringIO()
     w = csv.writer(buf)
-    w.writerow(["Kit serial", "Kit type", "Expiry", "Study", "Lot", "Product",
+    w.writerow(["Kit serial", "Kit type", "Expiry", "Study", "Protocol", "Lot", "Product",
                 "Status", "Used for", "Received by", "Received at", "Last updated"])
     for r in rows:
-        w.writerow([r["serial"], r["kit_type"], r["expiry"], r["study"] or "Unallocated", r["lot"], r["product"], r["status"],
+        w.writerow([r["serial"], r["kit_type"], r["expiry"], r["study"] or "Unallocated", r["protocol"] or "", r["lot"], r["product"], r["status"],
                     r["used_for"], r["received_by"], r["received_at"], r["updated_at"]])
     name = f"lab-kits-{date.today().isoformat()}.csv"
     return Response(buf.getvalue(), mimetype="text/csv",
@@ -546,6 +550,7 @@ def apply_event(ev, user):
         if not KIT_TYPE.match(kit_type):
             return False, "Kit type must be letters or digits, such as J or HLA"
         lot = str(ev.get("lot") or "").strip()
+        protocol = str(ev.get("protocol") or "").strip().upper()[:40]
         study, error = find_study(ev.get("study_id"))
         if error:
             return False, error
@@ -559,11 +564,11 @@ def apply_event(ev, user):
         if expiry < today:
             return False, f"{serial} is already expired ({expiry}); record it as removed"
         cur.execute(
-            """INSERT INTO boxes (serial, kit_type, product, lot, expiry, quantity,
+            """INSERT INTO boxes (serial, kit_type, product, lot, protocol, expiry, quantity,
                                   remaining_quantity, status, study_id,
                                   received_by, received_at, updated_at)
-               VALUES (?, ?, ?, ?, ?, 1, 1, 'in_stock', ?, ?, ?, ?)""",
-            (serial, kit_type, ev.get("product", ""), lot, expiry, study["id"] if study else None,
+               VALUES (?, ?, ?, ?, ?, ?, 1, 1, 'in_stock', ?, ?, ?, ?)""",
+            (serial, kit_type, ev.get("product", ""), lot, protocol, expiry, study["id"] if study else None,
              user["email"], ev.get("device_time") or iso_now(), iso_now()),
         )
         return True, f"Received {serial} into {study['code'] if study else 'unallocated stock'}"

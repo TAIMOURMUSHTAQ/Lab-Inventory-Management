@@ -9,7 +9,7 @@
   const $ = (sel, root) => (root || document).querySelector(sel);
   const esc = (v) => String(v == null ? "" : v).replace(/[&<>"']/g, (c) =>
     ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-  const APP_VERSION = "v5";   // keep the same as CACHE in sw.js
+  const APP_VERSION = "v7";   // keep the same as CACHE in sw.js
   const KEYS = { session: "kit.session", snap: "kit.snap.v3", queue: "kit.queue",
                  rejected: "kit.rejected", device: "kit.device" };
   const SHIFT_FALLBACK_HOURS = 8;
@@ -45,6 +45,7 @@
 
   // ---------- state ----------
   const S = {
+    camOn: false, camDevices: [], camDeviceId: "",   // webcam on laptops and PCs
     session: load(KEYS.session, null),   // { user, today, shiftEnd }
     snap: load(KEYS.snap, { boxes: [], savedAt: null }),   // also { config, acks } from the server
     queue: load(KEYS.queue, []),         // actions not yet confirmed by the server
@@ -296,7 +297,7 @@
     (S.snap.boxes || []).forEach((b) => { map[b.serial] = Object.assign({}, b, { pending: false }); });
     S.queue.forEach((e) => {
       if (e.action === "receive") {
-        map[e.serial] = { serial: e.serial, kit_type: e.kit_type, product: e.product, lot: e.lot,
+        map[e.serial] = { serial: e.serial, kit_type: e.kit_type, product: e.product, lot: e.lot, protocol: e.protocol || "",
           expiry: e.expiry, study_id: e.study_id || null,
           status: "in_stock", used_for: "", received_by: S.session && S.session.user.email,
           received_at: e.device_time, updated_at: e.device_time, pending: true };
@@ -432,15 +433,42 @@
     return list.map((v) => `<option value="${esc(v)}" ${v === selected ? "selected" : ""}>${esc(v)}</option>`).join("");
   }
 
+  // Laptops and PCs: the "take photo" picker only opens files there, so the webcam is used in the page.
+  // Phones keep their own camera app, which takes sharper photos than a live video frame.
+  function useWebcam() {
+    return !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia) &&
+      !(window.matchMedia && window.matchMedia("(pointer: coarse)").matches);
+  }
+
+  function cameraHtml() {
+    if (!S.camOn) return "";
+    const pick = S.camDevices.length > 1
+      ? `<label>Camera<select data-cam-pick>${S.camDevices.map((d) =>
+          `<option value="${esc(d.id)}" ${d.id === S.camDeviceId ? "selected" : ""}>${esc(d.name)}</option>`).join("")}</select></label>`
+      : "";
+    return `
+      <div class="cam"><video id="camVideo" autoplay playsinline muted aria-label="Webcam preview"></video><div class="camguide" aria-hidden="true"></div></div>
+      <p class="small muted">Hold the label 10 to 15 cm from the webcam, flat and still, so it fills the frame. Wait for the text to look sharp, then capture.</p>
+      <div class="row2">
+        <button type="button" class="primary" data-cam-shoot>Capture</button>
+        <button type="button" data-cam-cancel>Cancel</button>
+      </div>
+      ${pick}`;
+  }
+
   // One way to read a label: take a picture or pick an image, then read that still image.
   function photoHtml() {
-    const preview = S.photoUrl ? `<img class="preview" src="${S.photoUrl}" alt="The photo being read">` : "";
+    const preview = S.photoUrl && !S.camOn ? `<img class="preview" src="${S.photoUrl}" alt="The photo being read">` : "";
+    const take = useWebcam()
+      ? `<button type="button" class="filebtn" data-webcam ${S.camOn ? "disabled" : ""}>${S.photoUrl ? "Retake with webcam" : "Use webcam"}</button>`
+      : `<label class="filebtn">${S.photoUrl ? "Retake photo" : "Take photo"}<input class="vh" data-photo type="file" accept="image/*" capture="environment"></label>`;
     return `
       <p class="small muted">Fill the photo with the label, keep it sharp, then check what was read.</p>
       <div class="row2">
-        <label class="filebtn">${S.photoUrl ? "Retake photo" : "Take photo"}<input class="vh" data-photo type="file" accept="image/*" capture="environment"></label>
+        ${take}
         <label class="filebtn">Upload image<input class="vh" data-photo type="file" accept="image/*"></label>
       </div>
+      ${cameraHtml()}
       ${preview}
       <div id="readOut" class="small hint" role="status">${S.readOut}</div>`;
   }
@@ -473,7 +501,10 @@
             <option value="unallocated">Unallocated stock</option>
             ${studyOptions(null)}</select></label>
           <div id="allocHint" class="small muted hint"></div>
-          <label>Lot (optional)<input name="lot" autocomplete="off" placeholder="TKDA0215-…"></label>
+          <div class="row2">
+            <label>Protocol (optional)<input name="protocol" maxlength="40" autocapitalize="characters" autocomplete="off" placeholder="TAK-360-2002"></label>
+            <label>Lot (optional)<input name="lot" autocomplete="off" placeholder="TKDA0215-…"></label>
+          </div>
           <input type="hidden" name="product">
           <button class="primary big" type="submit">Save receipt</button>
         </form>`;
@@ -555,7 +586,7 @@
       <tr class="${b.pending ? "pending" : ""}">
         <td>${esc(b.serial)}${b.pending ? ' <span class="tag">to send</span>' : ""}</td>
         <td>${esc(b.kit_type)}</td><td>${esc(b.expiry)}</td><td>${allocationCell(b)}</td>
-        <td>${esc(b.status)}</td><td>${esc(b.used_for)}</td><td>${esc(b.lot)}</td>
+        <td>${esc(b.status)}</td><td>${esc(b.used_for)}</td><td>${esc(b.protocol)}</td><td>${esc(b.lot)}</td>
         <td>${esc(b.received_by)}</td></tr>`).join("");
     const filterOptions = `<option value="">All kits</option>
       <option value="unallocated" ${filter === "unallocated" ? "selected" : ""}>Unallocated stock</option>
@@ -568,7 +599,7 @@
       <button id="exportCsv" class="big">Download Excel (CSV)</button>
       <label style="margin-top:10px">Show<select id="sheetFilter">${filterOptions}</select></label>
       <div class="table-wrap"><table>
-        <thead><tr><th>Serial</th><th>Kit</th><th>Expiry</th><th>Allocation</th><th>Status</th><th>Used for</th><th>Lot</th><th>Received by</th></tr></thead>
+        <thead><tr><th>Serial</th><th>Kit</th><th>Expiry</th><th>Allocation</th><th>Status</th><th>Used for</th><th>Protocol</th><th>Lot</th><th>Received by</th></tr></thead>
         <tbody>${rows || '<tr><td colspan="8" class="muted">No kits here</td></tr>'}</tbody>
       </table></div>`;
   }
@@ -827,7 +858,7 @@
     syncForms();
     restoreForms(kept);
     bindPage();
-    if (S.tab === "scan" && S.session) setTimeout(() => { const s = $("input[name=serial]"); if (s && !s.value) s.focus(); }, 50);
+    if (S.tab === "scan" && S.session && !S.camOn) setTimeout(() => { const s = $("input[name=serial]"); if (s && !s.value) s.focus(); }, 50);
   }
 
   function formData(form) {
@@ -858,7 +889,15 @@
     const oa = $("#openAlerts");
     if (oa) oa.addEventListener("click", () => { S.alertsShowAll = true; renderAlerts(); });
 
-    document.querySelectorAll("[data-photo]").forEach((input) => input.addEventListener("change", () => readPhoto(input.files[0])));
+    document.querySelectorAll("[data-photo]").forEach((input) => input.addEventListener("change", () => { stopCamera(); readPhoto(input.files[0]); }));
+    const wb = $("[data-webcam]"); if (wb) wb.addEventListener("click", () => startCamera(S.camDeviceId));
+    const shoot = $("[data-cam-shoot]"); if (shoot) shoot.addEventListener("click", capturePhoto);
+    const cancel = $("[data-cam-cancel]"); if (cancel) cancel.addEventListener("click", () => { stopCamera(); render(); });
+    const pick = $("[data-cam-pick]"); if (pick) pick.addEventListener("change", () => startCamera(pick.value));
+    // The page is redrawn often, so the live picture is attached to each new video element.
+    const video = $("#camVideo");
+    if (video && camStream) { video.srcObject = camStream; video.play().catch(() => {}); }
+    else if (camStream && !video) stopCamera();
 
     const rf = $("#receiveForm");
     if (rf) {
@@ -870,7 +909,8 @@
         if (!d.study_id) { flash("Choose a study, or keep the kit in unallocated stock", "err"); return; }
         const kit = d.kit_type.toUpperCase();
         const study = studyById(d.study_id);
-        const ev = { action: "receive", serial: d.serial, kit_type: kit, lot: d.lot.toUpperCase(), expiry: d.expiry,
+        const ev = { action: "receive", serial: d.serial, kit_type: kit, lot: d.lot.toUpperCase(),
+                     protocol: d.protocol.trim().toUpperCase(), expiry: d.expiry,
                      product: d.product || `Kit Type ${kit}`, study_id: study ? study.id : null };
         if (!enqueue(ev)) return;
         // Stock counts change with every kit received, so a shipment only stops
@@ -1003,7 +1043,65 @@
     if (checkAlerts) showNewAlerts();
   }
 
+  // ---------- webcam (laptops and PCs) ----------
+  let camStream = null;
+
+  function stopCamera() {
+    if (camStream) camStream.getTracks().forEach((t) => t.stop());
+    camStream = null;
+    S.camOn = false;
+  }
+
+  function cameraError(e) {
+    const name = e && e.name;
+    if (name === "NotAllowedError" || name === "SecurityError") return "The browser blocked the webcam. Allow the camera for this site (the camera icon in the address bar), or use Upload image.";
+    if (name === "NotFoundError" || name === "OverconstrainedError") return "No webcam was found. Connect one, or use Upload image.";
+    if (name === "NotReadableError") return "The webcam is in use by another app. Close it there and try again.";
+    return "Could not start the webcam. Use Upload image instead.";
+  }
+
+  async function startCamera(deviceId) {
+    stopCamera();
+    S.camOn = true;
+    S.readOut = "Starting the webcam…";
+    render();
+    const size = { width: { ideal: 3840 }, height: { ideal: 2160 } };
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: false,
+        video: deviceId ? Object.assign({ deviceId: { exact: deviceId } }, size) : Object.assign({ facingMode: "environment" }, size) });
+      if (!S.camOn) { stream.getTracks().forEach((t) => t.stop()); return; }   // left the screen while waiting
+      camStream = stream;
+      const track = stream.getVideoTracks()[0];
+      // Webcams that can focus are asked to keep refocusing; close-up labels need it.
+      if (track.applyConstraints) track.applyConstraints({ advanced: [{ focusMode: "continuous" }] }).catch(() => {});
+      S.camDeviceId = (track.getSettings && track.getSettings().deviceId) || deviceId || "";
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      S.camDevices = devices.filter((d) => d.kind === "videoinput")
+        .map((d, i) => ({ id: d.deviceId, name: d.label || `Camera ${i + 1}` }));
+      S.readOut = "";
+    } catch (e) {
+      stopCamera();
+      S.readOut = `<span class="err">${esc(cameraError(e))}</span>`;
+    }
+    render();
+  }
+
+  // The current webcam picture, at the camera's full size, read like any other photo.
+  async function capturePhoto() {
+    if (S.reading) { setReadOut("Still reading the last photo."); return; }
+    const video = $("#camVideo");
+    if (!video || !video.videoWidth) { setReadOut("The webcam is still starting. Try again in a moment."); return; }
+    const canvas = document.createElement("canvas");
+    canvas.width = video.videoWidth; canvas.height = video.videoHeight;
+    canvas.getContext("2d").drawImage(video, 0, 0);
+    stopCamera();
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.95));
+    if (blob) readPhoto(blob);
+    else { setReadOut('<span class="err">Could not capture the picture. Try again or use Upload image.</span>'); render(); }
+  }
+
   function clearReading() {
+    stopCamera();
     S.readOut = "";
     S.labelStudyId = null;
     S.allocTouched = false;
@@ -1014,10 +1112,10 @@
   // ---------- Excel (CSV) built on this device, so it works offline ----------
   function exportCsvLocal() {
     const q = (v) => `"${String(v == null ? "" : v).replace(/"/g, '""')}"`;
-    const rows = [["Kit serial", "Kit type", "Expiry", "Study", "Lot", "Product", "Status", "Used for", "Received by", "Received at", "Waiting to send"]]
+    const rows = [["Kit serial", "Kit type", "Expiry", "Study", "Protocol", "Lot", "Product", "Status", "Used for", "Received by", "Received at", "Waiting to send"]]
       .concat(localBoxes().map((b) => {
         return [b.serial, b.kit_type, b.expiry, studyCode(b.study_id),
-          b.lot, b.product, b.status, b.used_for, b.received_by, b.received_at, b.pending ? "yes" : ""];
+          b.protocol || "", b.lot, b.product, b.status, b.used_for, b.received_by, b.received_at, b.pending ? "yes" : ""];
       }));
     const csv = "﻿" + rows.map((r) => r.map(q).join(",")).join("\r\n");
     const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
@@ -1119,7 +1217,9 @@
       return;
     }
     if (p.kit_type) f.kit_type.value = p.kit_type;
-    if (p.lot) f.lot.value = p.lot;
+    // Optional fields are not flagged when missing, so a new photo never keeps the last kit's values.
+    f.lot.value = p.lot || "";
+    f.protocol.value = p.protocol || "";
     if (p.expiry) f.expiry.value = p.expiry;
     f.product.value = p.kit_type ? `Kit Type ${p.kit_type}${p.protocol ? " · " + p.protocol : ""}` : "";
     S.labelStudyId = labelStudyId;

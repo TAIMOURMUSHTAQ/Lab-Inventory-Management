@@ -81,6 +81,18 @@ class ServerTest(unittest.TestCase):
         box = self.box(serial)
         self.assertEqual((box["kit_type"], box["quantity"], box["study_id"], box["lot"]), ("HLA", 1, None, ""))
 
+    def test_receive_keeps_the_protocol_printed_on_the_label(self):
+        serial = new_serial()
+        self.accepted(action="receive", serial=serial, kit_type="PK2", expiry=FUTURE, protocol=" orx750-202 ")
+        self.assertEqual(self.box(serial)["protocol"], "ORX750-202")
+        line = next(l for l in self.client.get("/api/export.csv").get_data(as_text=True).splitlines() if serial in l)
+        self.assertIn(",ORX750-202,", line)
+
+    def test_receive_without_a_protocol_is_accepted(self):
+        serial = new_serial()
+        self.accepted(action="receive", serial=serial, kit_type="J", expiry=FUTURE)
+        self.assertEqual(self.box(serial)["protocol"], "")
+
     def test_receive_rejects_unknown_study_and_bad_kit_type(self):
         self.rejected(action="receive", serial=new_serial(), kit_type="J", expiry=FUTURE, study_id=9999)
         self.rejected(action="receive", serial=new_serial(), kit_type="NOT A KIT", expiry=FUTURE)
