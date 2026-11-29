@@ -4,6 +4,7 @@
  * Every read is a vote, so one bad read cannot decide a field. */
 (function (root) {
   const WORK_SIDE = 2200;          // long side used to find the label
+  const MAX_PIXELS = 9e6;          // larger photos are shrunk first: turned copies must stay inside iPhone canvas limits
   const BARCODE_SIDE = 3000;       // long side given to the barcode reader
   const LINE_HEIGHT = 64;          // a cropped line is enlarged to about this height
   const SKEW_SIDE = 700;           // long side used to measure tilt
@@ -198,6 +199,17 @@
     return data;
   }
 
+  // A read cut short ("TKDA0215" for "TKDA0215-248129") backs the full value instead of competing with it.
+  const PREFIX_FIELDS = ["lot", "protocol"];
+  function foldPrefixes(votes) {
+    const values = Object.keys(votes);
+    values.forEach((short) => {
+      const longer = values.filter((v) => v.length > short.length && v.startsWith(short))
+        .sort((a, b) => votes[b] - votes[a])[0];
+      if (longer && short.length >= 5) { votes[longer] += votes[short]; delete votes[short]; }
+    });
+  }
+
   function newVotes() {
     const table = { serial: {}, kit_type: {}, lot: {}, expiry: {}, expiry_seen: {}, protocol: {} };
     return {
@@ -206,6 +218,7 @@
           const value = parsed[field];
           if (value) table[field][value] = (table[field][value] || 0) + weight;
         });
+        PREFIX_FIELDS.forEach((field) => foldPrefixes(table[field]));
       },
       best(field) {
         const entries = Object.entries(table[field]).sort((a, b) => b[1] - a[1]);
@@ -300,8 +313,16 @@
     return found;
   }
 
-  async function read(source, worker, options) {
+  // iPhone photos are 12 MP or more. Safari refuses canvases over about 16.7 MP, and a turned copy of
+  // a tilted photo is larger than the photo, so big photos are shrunk to keep every copy inside the limit.
+  function withinLimit(source) {
+    const { w, h } = sizeOf(source);
+    return w * h <= MAX_PIXELS ? source : scaled(source, Math.sqrt(MAX_PIXELS / (w * h)));
+  }
+
+  async function read(photo, worker, options) {
     const parse = root.LabelReader.parseLabel;
+    const source = withinLimit(photo);
     const progress = options.onProgress || (() => {});
     const onlySerial = options.need === "serial";
     const votes = newVotes();

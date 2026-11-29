@@ -106,6 +106,13 @@
     return /\d/.test(v) && v.length >= 4 && !FIELD_WORDS.test(v) ? v : "";
   }
 
+  // A protocol printed with no field name, as on Syneos labels: ORX750-0201.
+  // Lot numbers (TKDA0215-248129) are left out because their second part is longer.
+  function protocolCode(compact) {
+    const m = /(?<![A-Za-z0-9-])([A-Z]{2,5}\s?\d{2,4}(?:\s*[-–—]\s*\d{2,4}){1,2})(?![A-Za-z0-9])/.exec(compact);
+    return m ? m[1].replace(/\s*[-–—]\s*/g, "-").replace(/\s/g, "") : "";
+  }
+
   function parseLabel(raw) {
     const text = String(raw || "").replace(/[|]/g, "I");
     const compact = text.replace(/\s+/g, " ").trim();
@@ -117,17 +124,18 @@
     out.kit_type = kitType(compact) || kitNearVisit(lines);
     if (!out.kit_type) out.problems.push("Kit type not found");
 
-    const proto = /TAK\s*[-–—]?\s*\d{3}\s*[-–—]\s*\d{4}/i.exec(compact);
-    if (proto) out.protocol = proto[0];
-    else out.protocol = codeAfter(compact, /\bProt\w{0,5}\s*[:;.,]?\s*/i);
+    const proto = /T\s?A\s?K\s*[-–—]?\s*(\d{3})\s*[-–—]\s*(\d{4})/i.exec(compact);
+    if (proto) out.protocol = `TAK-${proto[1]}-${proto[2]}`;
+    else out.protocol = codeAfter(compact, /\bProt\w{0,5}\s*[:;.,]?\s*/i) || protocolCode(compact);
 
     // Lot numbers look like TKDA0215-TPCUS535228 or TKDA0215-248128
-    const lot = /T[KX]DA\s*[0-9OQ]{3,4}\s*[-–—]\s*([A-Z0-9]{5,})/i.exec(compact);
+    // OCR may read a 0 in "0215" as O, Q, D or G, and the dash as a dot.
+    const lot = /T[KX][DO0]A\s*((?:[0-9OQDG]\s?){3}[0-9OQDG]?)\s*[-–—.,]\s*([A-Z0-9§]{5,})/i.exec(compact);
     if (lot) {
       // Anything after the letters of the lot is a digit.
-      const tail = lot[1].toUpperCase().replace(/^(TPCU[S5])?(.*)$/, (_, head, rest) => (head ? "TPCUS" : "") + digits(rest));
-      const head = lot[0].slice(0, lot[0].length - lot[1].length).toUpperCase().replace(/[\s–—]/g, "").replace(/^TX/, "TK").replace(/[OQ]/g, "0");
-      out.lot = (head.endsWith("-") ? head : `${head}-`) + tail;
+      const tail = lot[2].toUpperCase().replace(/§/g, "5").replace(/^(TPCU[S5]{1,2}(?=[0-9OQIlLSZB]{6}$)|TPCU[S5])?(.*)$/, (_, head, rest) => (head ? "TPCUS" : "") + digits(rest));
+      const number = lot[1].replace(/\s/g, "").toUpperCase().replace(/[OQDG]/g, "0");
+      out.lot = `TKDA${number}-${tail}`;
     } else {
       // Other sponsors: whatever follows "Lot/Expiry:", up to the slash before the date.
       const generic = codeAfter(compact, /\bLot\s*(?:[/I1l]\s*)?(?:E\w{0,2}p\w*)?\s*[:;.,]?\s*/i);
@@ -145,7 +153,7 @@
     if (vi >= 0) {
       let v = lines[vi].replace(/.*Visit\(?s?\)?\s*:?/i, "").trim();
       if (!v && lines[vi + 1]) v = lines[vi + 1];
-      out.visits = v.split(/\s*,\s*/).map((s) => s.trim()).filter(Boolean);
+      out.visits = v.split(/\s*,\s*/).map((s) => s.replace(/^[^A-Za-z0-9-]+/, "").trim()).filter(Boolean);
     }
     if (!out.visits.length) {
       const visit = /Day\s*[-–—]?\s*\d+(?:\s*,\s*(?:Early\s*Term|At\s*Discharge))?/i.exec(compact);
@@ -165,7 +173,7 @@
     return issues;
   }
 
-  const api = { parseExpiry, parseLabel, checkFields, editDistance };
+  const api = { parseExpiry, parseLabel, protocolCode, checkFields, editDistance };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   root.LabelReader = api;
 })(typeof window !== "undefined" ? window : globalThis);
