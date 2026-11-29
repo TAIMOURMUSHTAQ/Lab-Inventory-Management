@@ -1,0 +1,12 @@
+# Local Python environment
+.venv/
+
+# Sample label photos used for testing the reader
+images/
+
+# Python bytecode
+__pycache__/
+*.pyc
+
+# Local database
+kits.db
